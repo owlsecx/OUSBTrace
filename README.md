@@ -18,20 +18,19 @@
 
 ## 📌 Overview
 
-
-OUSBTrace is a USB device forensics and monitoring tool that enumerates connected USB devices and tracks connection and disconnection events over time. It reads device identifiers, vendor/product data and timestamps to build an audit trail. It runs as a desktop application for authorized endpoint-forensics work.
+OUSBTrace is a Windows USB forensics tool that works entirely on offline registry hives. Load the SYSTEM hive (and optionally SOFTWARE and NTUSER.DAT) from a forensic image and it reconstructs every USB storage device that was connected: USBSTOR entries, VID/PID pairs, serial numbers, drive letters and volume GUIDs, driver-install history and per-user mount points. It builds a chronological timeline, flags anomalies such as cloned or randomised serials and tampered timestamps, and scores the overall risk. Hives are opened read-only and hashed for chain of custody.
 
 ---
 
 ## ✨ Features
 
-
-- Enumeration of connected USB devices with vendor/product identifiers
-- Real-time tracking of connect and disconnect events
-- Timestamped audit trail of device history
-- Device metadata inspection (serial, class, mount points where available)
-- Export of the device log for forensic reporting
-- Desktop UI in the OWLSec theme with an offline --self-test
+- Offline parsing of SYSTEM\Enum\USBSTOR, SYSTEM\Enum\USB, MountedDevices, DeviceInstaller and NTUSER.DAT MountPoints2
+- Full trace, quick USBSTOR triage and chronological USB timeline modes
+- Anomaly engine: duplicate or high-entropy serials, placeholder VID/PIDs, timestamp tampering and mass-clone patterns
+- ControlSet001 vs ControlSet002 comparison
+- Risk scoring from INFO to CRITICAL
+- SHA-256 / SHA-1 hive hashes and UTC timestamps in every report for chain of custody
+- Export to JSON, CSV, TXT and an interactive HTML report
 
 ---
 
@@ -44,11 +43,8 @@ OUSBTrace is a USB device forensics and monitoring tool that enumerates connecte
 
 ## 🚀 Usage
 
-
 ```bash
 ./OUSBTrace
-./OUSBTrace --self-test
-./OUSBTrace --help
 ```
 
 ---
