@@ -1,0 +1,13 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OUSBTrace
+GenericName=USB Registry Forensic Tracker
+Comment=Offline Windows USBSTOR/MountedDevices hive history, anomaly detection and risk timeline (distinct from ORisk live USB Guardian)
+Exec=x-terminal-emulator -e bash -c "sudo /usr/bin/OUSBTrace; echo; read -n1 -r -p 'Press any key to close...'"
+Icon=/usr/share/icons/Owl.png
+Terminal=false
+Categories=OForensics;
+Keywords=OUSBTrace;owlsec;usb;registry;forensics;usbstor;
+StartupNotify=true
