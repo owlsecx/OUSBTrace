@@ -8,7 +8,7 @@ version = "1.0"
 description = "OUSBTrace is a Windows USB forensics tool that works entirely on offline registry hives."
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 keywords = ['usbtrace', 'security', 'owlsec']
 classifiers = [
