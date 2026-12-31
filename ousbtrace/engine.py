@@ -1,363 +1,280 @@
-
-
 from __future__ import annotations
-from .deps import Any, Dict, List, Optional, Tuple, datetime, defaultdict, platform, threading, timedelta, timezone
+from .deps import Any, Dict, List, Optional, Path, Tuple, datetime, platform, re, struct
+from .config import VERSION
 from .parser import USBArtifactParser
-from .registry_handler import TimeoutRegistry
-from .safe_iterator import SafeIterator
+from .regf import Hive, HiveError, Key, filetime
 from .utils import _severity, now_str
 from .vid_database import get_manufacturer
-
-# ══════════════════════════════════════════════════════════════════════════════
 #  USB FORENSIC ENGINE
-# ══════════════════════════════════════════════════════════════════════════════
+
+# times Windows keeps for every device (Windows 7 and later)
+_TIMES = {"0064": "install_date", "0065": "first_install", "0066": "last_arrival", "0067": "last_removal"}
+
+_TIME_KEY = "{83da6326-97a6-4088-9453-a1923f573b29}"
+
+def _iso(when: Optional[datetime]) -> Optional[str]:
+    return when.isoformat() if when else None
+
+def _child(key: Optional[Key], name: str) -> Optional[Key]:
+    return next((k for k in key.subkeys() if k.name.lower() == name.lower()), None) if key else None
+
+def _device_times(instance: Key) -> Dict[str, Optional[str]]:
+    out: Dict[str, Optional[str]] = {v: None for v in _TIMES.values()}
+    block = _child(_child(instance, "Properties"), _TIME_KEY)
+    for prop in block.subkeys() if block else []:
+        field = _TIMES.get(prop.name.lower()[-4:])
+        if not field:
+            continue
+        # the value lies in the key itself, in Windows 7 one level below as "Data"
+        places = [prop.values().get("")] + [k.values().get("Data") for k in prop.subkeys()]
+        raw = next((v[1] for v in places if v and len(v[1]) == 8), None)
+        if raw:
+            out[field] = _iso(filetime(struct.unpack("<Q", raw)[0]))
+    return out
 
 class USBForensicEngine:
-    def __init__(self, registry_handler: TimeoutRegistry,
-                 stop_event: threading.Event, max_devices: int = 5000):
-        self.rh          = registry_handler
-        self.stop_evt    = stop_event
-        self.max_devices = max_devices
-        self.parser      = USBArtifactParser()
+    def __init__(self) -> None:
+        self.parser = USBArtifactParser()
 
-    def parse_usbstor(self, reg: Any, cs: str) -> List[Dict]:
-        devices: List[Dict] = []
-        key = self.rh.safe_open_key(reg, f"{cs}\\Enum\\USBSTOR")
-        if not key:
-            return devices
-        try:
-            for dev_class in SafeIterator(self.rh.safe_subkeys(key), self.stop_evt):
-                for instance in SafeIterator(self.rh.safe_subkeys(dev_class), self.stop_evt):
-                    ts      = instance.timestamp()
-                    norm_ts = self.parser.normalize_ts(ts)
-                    device: Dict = {
-                        "class":          dev_class.name(),
-                        "instance_id":    instance.name(),
-                        "last_modified":  norm_ts.isoformat() if norm_ts else None,
-                        "first_install":  None,
-                        "friendly_name":  None,
-                        "parent_id":      None,
-                        "service":        None,
-                        "device_desc":    None,
-                        "mfg":            None,
-                        "vid":            None,
-                        "pid":            None,
-                        "manufacturer":   None,
-                        "driver_date":    None,
-                        "driver_version": None,
-                    }
-                    val_map = {
-                        "FriendlyName":    "friendly_name",
-                        "ParentIdPrefix":  "parent_id",
-                        "Service":         "service",
-                        "DeviceDesc":      "device_desc",
-                        "Mfg":             "mfg",
-                        "DriverDate":      "driver_date",
-                        "DriverVersion":   "driver_version",
-                    }
-                    for vname, dkey in val_map.items():
-                        try:
-                            val = instance.value(vname)
-                            if val:
-                                device[dkey] = str(val.value())
-                        except Exception:
-                            pass
-
-                    vid, pid = self.parser.decode_vid_pid(device["instance_id"])
-                    device["vid"]          = vid
-                    device["pid"]          = pid
-                    device["manufacturer"] = get_manufacturer(vid) if vid else None
-                    devices.append(device)
-                    if len(devices) >= self.max_devices:
-                        return devices
-        except TimeoutError:
-            pass
-        return devices
-
-    def parse_mounted_devices(self, reg: Any, cs: str) -> List[Dict]:
-        mounted: List[Dict] = []
-        key = None
-        for path in (f"{cs}\\MountedDevices", "MountedDevices"):
-            key = self.rh.safe_open_key(reg, path)
-            if key:
-                break
-        if not key:
-            return mounted
-        try:
-            for value in SafeIterator(self.rh.safe_values(key), self.stop_evt):
-                name         = value.name()
-                raw_val      = value.value()
-                drive_letter = name[12:] if name.startswith("\\DosDevices\\") else None
-                volume_guid  = name if name.startswith("\\??\\Volume") else None
-                device_sig   = None
-                raw_type     = "binary"
-
-                if isinstance(raw_val, bytes):
-                    if len(raw_val) >= 18:
-                        try:
-                            device_sig = raw_val[8:16].hex()
-                        except Exception:
-                            pass
-                    raw_type    = "disk_signature" if len(raw_val) == 12 else "volume_guid"
-                    display_val = (raw_val[:32].hex() + "…" if len(raw_val) > 32
-                                   else raw_val.hex())
-                else:
-                    display_val = str(raw_val)[:100]
-
-                ts = None
-                try:
-                    ts_raw = key.timestamp()
-                    if ts_raw:
-                        ts = self.parser.normalize_ts(ts_raw)
-                except Exception:
-                    pass
-
-                mounted.append({
-                    "name":             name,
-                    "value":            display_val,
-                    "raw_type":         raw_type,
-                    "drive_letter":     drive_letter,
-                    "volume_guid":      volume_guid,
-                    "device_signature": device_sig,
-                    "last_write":       ts.isoformat() if ts else None,
-                })
-                if len(mounted) >= self.max_devices:
-                    break
-        except TimeoutError:
-            pass
-        return mounted
-
-    def parse_enum_usb(self, reg: Any, cs: str) -> List[Dict]:
+    def parse_enum_usb(self, hive: Hive, cs: str) -> List[Dict]:
         usb: List[Dict] = []
-        key = self.rh.safe_open_key(reg, f"{cs}\\Enum\\USB")
-        if not key:
-            return usb
-        try:
-            for vid_key in SafeIterator(self.rh.safe_subkeys(key), self.stop_evt):
-                for dev in SafeIterator(self.rh.safe_subkeys(vid_key), self.stop_evt):
-                    device: Dict = {
-                        "vid_pid":        vid_key.name(),
-                        "instance":       dev.name(),
-                        "last_modified":  dev.timestamp().isoformat() if dev.timestamp() else None,
-                        "compatible_ids": [],
-                        "hardware_ids":   [],
-                        "device_class":   None,
-                        "device_desc":    None,
-                    }
-                    for attr, key_name in (
-                        ("compatible_ids", "CompatibleIDs"),
-                        ("hardware_ids",   "HardwareIDs"),
-                        ("device_class",   "Class"),
-                        ("device_desc",    "DeviceDesc"),
-                    ):
-                        try:
-                            val = dev.value(key_name)
-                            if val:
-                                v = val.value()
-                                if isinstance(v, list):
-                                    device[attr] = [str(x) for x in v]
-                                else:
-                                    if isinstance(device[attr], list):
-                                        device[attr] = [str(v)]
-                                    else:
-                                        device[attr] = str(v)
-                        except Exception:
-                            pass
-                    usb.append(device)
-                    if len(usb) >= self.max_devices:
-                        return usb
-        except TimeoutError:
-            pass
+        key = hive.open(f"{cs}\\Enum\\USB")
+        for model in key.subkeys() if key else []:
+            vid, pid = self.parser.decode_vid_pid(model.name)
+            for dev in model.subkeys():
+                serial, real = self.parser.split_instance(dev.name)
+                usb.append({
+                    "vid_pid":        model.name,
+                    "vid":            vid,
+                    "pid":            pid,
+                    "manufacturer":   get_manufacturer(vid) if vid else None,
+                    "instance":       dev.name,
+                    "serial":         serial if real else None,
+                    "last_modified":  _iso(dev.wrote),
+                    "device_desc":    _clean(dev.text("DeviceDesc")),
+                    "friendly_name":  _clean(dev.text("FriendlyName")),
+                    "service":        dev.text("Service"),
+                    "device_class":   dev.text("Class"),
+                    "parent_id":      dev.text("ParentIdPrefix"),
+                    "hardware_ids":   (dev.text("HardwareID") or "").split("; "),
+                    "compatible_ids": (dev.text("CompatibleIDs") or "").split("; "),
+                    **_device_times(dev),
+                })
         return usb
 
-    def parse_ntuser_hive(self, reg: Any, user_sid: str) -> Dict:
-        result: Dict = {"sid": user_sid, "recent_docs": [], "mount_points": []}
-        recent = self.rh.safe_open_key(
-            reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs")
-        if recent:
-            for value in self.rh.safe_values(recent)[:50]:
-                if isinstance(value.value(), bytes):
-                    try:
-                        result["recent_docs"].append({
-                            "name": value.name(),
-                            "data": value.value()[:32].hex(),
-                        })
-                    except Exception:
-                        pass
-        mp_key = self.rh.safe_open_key(
-            reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2")
-        if mp_key:
-            for subkey in self.rh.safe_subkeys(mp_key)[:100]:
-                if "{" in subkey.name():
-                    ts_raw = subkey.timestamp()
-                    ts     = self.parser.normalize_ts(ts_raw)
-                    result["mount_points"].append({
-                        "volume":     subkey.name(),
-                        "last_write": ts.isoformat() if ts else None,
-                    })
-        return result
+    def parse_usbstor(self, hive: Hive, cs: str, usb: Optional[List[Dict]] = None) -> List[Dict]:
+        """Storage devices. Their VID and PID stand only under Enum\\USB, in the
+        entry with the same serial number (or the parent id Windows made up)."""
+        usb = self.parse_enum_usb(hive, cs) if usb is None else usb
+        by_serial = {str(u["serial"]).upper(): u for u in usb if u["serial"]}
+        by_parent = {str(u["parent_id"]).upper(): u for u in usb if u["parent_id"]}
+        devices: List[Dict] = []
+        key = hive.open(f"{cs}\\Enum\\USBSTOR")
+        for dev_class in key.subkeys() if key else []:
+            for instance in dev_class.subkeys():
+                serial, real = self.parser.split_instance(instance.name)
+                parent = by_serial.get(serial.upper(), {}) if real else by_parent.get(instance.name.upper()) or by_parent.get(serial.upper(), {})
+                name = re.match(r"(?i)([^&]+)&Ven_([^&]*)&Prod_([^&]*)(?:&Rev_(.*))?", dev_class.name)
+                devices.append({
+                    "class":          dev_class.name,
+                    "instance_id":    instance.name,
+                    "serial":         serial if real else None,
+                    "has_serial":     real,
+                    "vendor":         name.group(2).replace("_", " ").strip() if name else None,
+                    "product":        name.group(3).replace("_", " ").strip() if name else None,
+                    "revision":       name.group(4) if name else None,
+                    "friendly_name":  _clean(instance.text("FriendlyName")),
+                    "device_desc":    _clean(instance.text("DeviceDesc")),
+                    "mfg":            _clean(instance.text("Mfg")),
+                    "service":        instance.text("Service"),
+                    "parent_id":      instance.text("ParentIdPrefix"),
+                    "vid":            parent.get("vid"),
+                    "pid":            parent.get("pid"),
+                    "manufacturer":   parent.get("manufacturer"),
+                    "last_modified":  _iso(instance.wrote),
+                    "volume_names":   [],
+                    "drive_letters":  [],
+                    "users":          [],
+                    **_device_times(instance),
+                })
+        return devices
 
-    def calculate_risk_score(
-        self,
-        devices:     List[Dict],
-        mounted:     List[Dict],
-        usb_devices: List[Dict],
-        anomalies:   List[Dict],
-    ) -> Tuple[float, str, List[str]]:
-        score   = 0.0
-        factors: List[str] = []
+    def parse_mounted_devices(self, hive: Hive) -> List[Dict]:
+        mounted: List[Dict] = []
+        key = hive.open("MountedDevices")
+        for name, (_, raw) in key.values().items() if key else []:
+            entry: Dict[str, Any] = {
+                "name":         name,
+                "drive_letter": name[12:] if name.startswith("\\DosDevices\\") else None,
+                "volume_guid":  name[name.index("{"):] if "Volume{" in name else None,
+                "raw_type":     "unknown",
+                "device":       None,
+                "value":        raw.hex(),
+            }
+            text = raw.decode("utf-16-le", "replace") if len(raw) % 2 == 0 else ""
+            if len(raw) == 12:
+                sign, offset = struct.unpack("<IQ", raw)
+                entry.update(raw_type="MBR disk", value=f"disk signature {sign:08x}, partition at byte {offset}")
+            elif raw[:8] == b"DMIO:ID:" and len(raw) == 24:
+                a, b, c = struct.unpack_from("<IHH", raw, 8)
+                entry.update(raw_type="GPT partition", value=f"{a:08x}-{b:04x}-{c:04x}-{raw[16:18].hex()}-{raw[18:24].hex()}")
+            elif text.startswith(("_??_", "\\??\\")):
+                entry.update(raw_type="device", value=text.rstrip("\0"), device=_device_in(text))
+            mounted.append(entry)
+        return mounted
 
-        ds = min(len(devices) * 1.5, 30)
-        score += ds
-        if ds > 0:
-            factors.append(f"Device count: {len(devices)}  (+{ds:.1f})")
+    def parse_ntuser_hive(self, hive: Hive, path: str) -> Dict:
+        """Volumes this user has opened in the Explorer."""
+        key = hive.open("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2")
+        points = [{"volume": k.name, "last_write": _iso(k.wrote)} for k in (key.subkeys() if key else []) if "{" in k.name or k.name.startswith("##")]
+        return {"hive": path, "user": Path(path).resolve().parent.name, "mount_points": points, "found": key is not None}
 
-        ms = min(len(mounted) * 1.2, 25)
-        score += ms
-        if ms > 0:
-            factors.append(f"Mount points: {len(mounted)}  (+{ms:.1f})")
+    def parse_portable_devices(self, hive: Hive) -> List[Dict]:
+        """Names of volumes: SOFTWARE\\Microsoft\\Windows Portable Devices\\Devices"""
+        key = hive.open("Microsoft\\Windows Portable Devices\\Devices")
+        return [{"device": k.name, "name": k.text("FriendlyName") or "", "last_write": _iso(k.wrote)} for k in (key.subkeys() if key else [])]
 
-        disc = abs(len(usb_devices) - len(devices))
-        ds2  = min(disc * 2.0, 30)
-        score += ds2
-        if ds2 > 0:
-            factors.append(f"Registry discrepancy USBSTOR vs Enum\\USB: {disc}  (+{ds2:.1f})")
+    def parse_setupapi(self, path: str) -> List[Dict]:
+        """First connection of devices, in the local time of that computer."""
+        try:
+            raw = Path(path).read_bytes()
+        except OSError as e:
+            raise HiveError(f"{path}: {e.strerror or e}") from e
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+        found = re.findall(r">>>\s+\[Device Install[^\]]*? - ((?:USBSTOR|USB|SCSI)\\[^\]]+)\]\s*[\r\n]+>>>\s+Section start (\d{4})/(\d\d)/(\d\d) (\d\d:\d\d:\d\d)", text, re.I)
+        if not found and "Device Install" not in text and "[SetupAPI Log]" not in text and ">>>" not in text:
+            raise HiveError(f"{path} is no SetupAPI log")
+        return [{"device": dev, "local_time": f"{y}-{m}-{d}T{t}"} for dev, y, m, d, t in found]
 
-        a_score = 0.0
-        acounts: Dict[str, int] = defaultdict(int)
-        for a in anomalies:
-            risk = a.get("risk", "LOW")
-            pts  = {"CRITICAL": 60, "HIGH": 40, "MEDIUM": 25, "LOW": 10}.get(risk, 10)
-            a_score += pts
-            acounts[risk] += 1
-        a_score = min(a_score, 60)
-        score  += a_score
-        if a_score > 0:
-            summary = ", ".join(f"{v} {k}" for k, v in sorted(acounts.items()))
-            factors.append(f"Anomalies ({summary}):  (+{a_score:.1f})")
+    @staticmethod
+    def calculate_risk_score(devices: List[Dict], anomalies: List[Dict]) -> Tuple[float, str, List[str]]:
+        """Only what is unusual counts; using many devices is no risk."""
+        points  = {"CRITICAL": 60, "HIGH": 40, "MEDIUM": 15, "LOW": 3}
+        score   = 0
+        factors = []
+        for risk, value in points.items():
+            n = sum(1 for a in anomalies if a["risk"] == risk)
+            if n:
+                part = min(n * value, 60 if risk in ("CRITICAL", "HIGH") else 30 if risk == "MEDIUM" else 10)
+                score += part
+                factors.append(f"{n} {risk} anomal{'y' if n == 1 else 'ies'}  (+{part})")
+        score = min(score, 100)
+        return float(score), _severity(score), factors or [f"{len(devices)} devices, nothing unusual"]
 
-        recent_pts = 0.0
-        now_utc    = datetime.now(timezone.utc)
-        d30        = now_utc - timedelta(days=30)
-        d90        = now_utc - timedelta(days=90)
-        for device in devices:
-            if device.get("last_modified"):
-                try:
-                    ts = datetime.fromisoformat(device["last_modified"])
-                    if ts.tzinfo is None: ts = ts.replace(tzinfo=timezone.utc)
-                    if ts > d30:   recent_pts += 3
-                    elif ts > d90: recent_pts += 1
-                except Exception:
-                    pass
-        r_score = min(recent_pts, 25)
-        score  += r_score
-        if r_score > 0:
-            factors.append(f"Recent activity bonus:  (+{r_score:.1f})")
-
-        score = min(100.0, max(0.0, score))
-        sev   = _severity(score)
-        return round(score, 1), sev, factors
-
-    def build_timeline(self, devices: List[Dict], mounted: List[Dict]) -> List[Dict]:
+    def build_timeline(self, result: Dict) -> List[Dict]:
         events: List[Dict] = []
-        for d in devices:
-            if d.get("last_modified"):
-                events.append({
-                    "timestamp":     d["last_modified"],
-                    "type":          "DEVICE_LAST_SEEN",
-                    "device":        d["instance_id"][:70],
-                    "friendly_name": d.get("friendly_name", ""),
-                    "manufacturer":  d.get("manufacturer", ""),
-                    "vid_pid":       f"{d.get('vid','')}:{d.get('pid','')}",
-                })
-            if d.get("first_install"):
-                events.append({
-                    "timestamp":     d["first_install"],
-                    "type":          "FIRST_INSTALL",
-                    "device":        d["instance_id"][:70],
-                    "friendly_name": d.get("friendly_name", ""),
-                    "manufacturer":  d.get("manufacturer", ""),
-                    "vid_pid":       f"{d.get('vid','')}:{d.get('pid','')}",
-                })
-        for m in mounted:
-            if m.get("last_write"):
-                events.append({
-                    "timestamp":    m["last_write"],
-                    "type":         "MOUNT_POINT",
-                    "device":       m.get("volume_guid") or m.get("name", ""),
-                    "drive_letter": m.get("drive_letter", ""),
-                })
-        events.sort(key=lambda x: x.get("timestamp", ""))
+
+        def add(when: Optional[str], kind: str, device: str, name: Optional[str] = "", drive: str = "", note: str = "") -> None:
+            if when:
+                events.append({"timestamp": when, "type": kind, "device": device, "friendly_name": name or "", "drive_letter": drive, "note": note})
+
+        for d in result["devices"]:
+            drive = ", ".join(d["drive_letters"])
+            for field, kind in (("first_install", "FIRST_INSTALL"), ("last_arrival", "LAST_CONNECTED"), ("last_removal", "LAST_REMOVED"), ("last_modified", "KEY_WRITTEN")):
+                add(d.get(field), kind, d["instance_id"], d.get("friendly_name"), drive, "Windows also writes keys during updates" if kind == "KEY_WRITTEN" else "")
+        for user in result["user_activity"]:
+            for m in user["mount_points"]:
+                add(m["last_write"], "OPENED_BY_USER", m.get("device") or m["volume"], "", m.get("drive_letter") or "", f"user {user['user']}")
+        for s in result["setupapi"]:
+            add(s["local_time"], "SETUPAPI_INSTALL", s["device"], note="local time of that computer")
+        events.sort(key=lambda e: e["timestamp"])
         return events
 
-    def compare_control_sets(self, reg: Any, cs1: str, cs2: str) -> Dict:
-        changes: Dict = {"added": [], "removed": [], "modified": [], "cs1": cs1, "cs2": cs2}
-        try:
-            d1 = self.parse_usbstor(reg, cs1)
-            d2 = self.parse_usbstor(reg, cs2)
-            ids1 = {d["instance_id"] for d in d1}
-            ids2 = {d["instance_id"] for d in d2}
-            changes["added"]   = sorted(ids2 - ids1)[:200]
-            changes["removed"] = sorted(ids1 - ids2)[:200]
-            m1 = {d["instance_id"]: d for d in d1}
-            m2 = {d["instance_id"]: d for d in d2}
-            for did in (ids1 & ids2):
-                if m1[did].get("last_modified") != m2[did].get("last_modified"):
-                    changes["modified"].append({
-                        "id":     did[:70],
-                        "ts_cs1": m1[did].get("last_modified"),
-                        "ts_cs2": m2[did].get("last_modified"),
-                    })
-            changes["modified"] = changes["modified"][:200]
-        except Exception as e:
-            changes["error"] = str(e)
-        return changes
+    def compare_control_sets(self, hive: Hive, cs1: str, cs2: str) -> Dict:
+        old, new = ({f"{d['class']}\\{d['instance_id']}": d for d in self.parse_usbstor(hive, cs)} for cs in (cs1, cs2))
+        fields = ("last_modified", "first_install", "last_arrival", "last_removal", "friendly_name")
+        modified = []
+        for name in sorted(old.keys() & new.keys()):
+            what = {f: [old[name][f], new[name][f]] for f in fields if old[name][f] != new[name][f]}
+            if what:
+                modified.append({"id": name, "changes": what})
+        return {"cs1": cs1, "cs2": cs2, "added": sorted(new.keys() - old.keys()), "removed": sorted(old.keys() - new.keys()), "modified": modified}
 
-    def analyze(self, reg: Any, cs: str,
-                user_hives: Optional[Dict[str, Any]] = None,
-                hive_path: str = "", hive_sha256: str = "") -> Dict:
-        devices   = self.parse_usbstor(reg, cs)
-        if self.stop_evt.is_set(): return {}
-        mounted   = self.parse_mounted_devices(reg, cs)
-        if self.stop_evt.is_set(): return {}
-        usb_enum  = self.parse_enum_usb(reg, cs)
-        if self.stop_evt.is_set(): return {}
-        anomalies = self.parser.detect_anomalies(devices)
-        timeline  = self.build_timeline(devices, mounted)
-        risk, sev, factors = self.calculate_risk_score(devices, mounted, usb_enum, anomalies)
+    def analyze(self, hive: Hive, cs: str, hive_path: str = "", hashes: Optional[Dict[str, str]] = None, ntuser: Optional[List[str]] = None,
+                software: str = "", setupapi: str = "") -> Dict:
+        notes: List[str] = []
+        usb     = self.parse_enum_usb(hive, cs)
+        devices = self.parse_usbstor(hive, cs, usb)
+        mounted = self.parse_mounted_devices(hive)
+        result: Dict[str, Any] = {"devices": devices, "mounted": mounted, "usb_enum": usb, "user_activity": [], "volume_names": [], "setupapi": []}
+        by_id = {d["instance_id"].upper(): d for d in devices}
 
-        user_activity: List[Dict] = []
-        if user_hives:
-            for sid, ureg in user_hives.items():
-                user_activity.append(self.parse_ntuser_hive(ureg, sid))
+        for m in mounted:
+            d = by_id.get((m["device"] or "").upper())
+            if d and m["drive_letter"]:
+                d["drive_letters"].append(m["drive_letter"])
+        guids = {m["volume_guid"].lower(): m for m in mounted if m["volume_guid"]}
+        for path in ntuser or []:
+            user = self._other(path, notes, self.parse_ntuser_hive)
+            if user:
+                if not user["found"]:
+                    notes.append(f"{path}: no MountPoints2 in this hive")
+                for point in user["mount_points"]:
+                    m = guids.get(point["volume"].lower())
+                    if m and m["device"]:
+                        point["device"] = m["device"]
+                        d = by_id.get(m["device"].upper())
+                        if d and user["user"] not in d["users"]:
+                            d["users"].append(user["user"])
+                result["user_activity"].append(user)
+        if software:
+            result["volume_names"] = self._other(software, notes, lambda h, _: self.parse_portable_devices(h)) or []
+            for v in result["volume_names"]:
+                d = by_id.get((_device_in(v["device"]) or "").upper())
+                if d and v["name"]:
+                    d["volume_names"].append(v["name"])
+        if setupapi:
+            try:
+                result["setupapi"] = self.parse_setupapi(setupapi)
+            except HiveError as e:
+                notes.append(str(e))
+        if hive.dirty:
+            notes.append("the hive was not closed cleanly: the newest changes are only in its .LOG1/.LOG2 files and are not part of this result")
+        if hive.damaged:
+            notes.append(f"{hive.damaged} damaged place(s) in the hive were skipped")
 
-        return {
-            "devices":       devices,
-            "mounted":       mounted,
-            "usb_enum":      usb_enum,
-            "anomalies":     anomalies,
-            "timeline":      timeline,
-            "user_activity": user_activity,
-            "risk_score":    risk,
-            "severity":      sev,
-            "risk_factors":  factors,
-            "meta": {
-                "tool":          "OUSBTrace v1.0",
-                "developer":     "khaled.s.haddad",
-                "website":       "owlsec.org",
-                "generated_utc": now_str(utc=True),
-                "hive_path":     hive_path,
-                "hive_sha256":   hive_sha256,
-                "control_set":   cs,
-                "platform":      platform.platform(),
-                "python":        platform.python_version(),
-            },
-            "stats": {
-                "devices":         len(devices),
-                "mount_points":    len(mounted),
-                "usb_enum":        len(usb_enum),
-                "anomalies":       len(anomalies),
-                "timeline_events": len(timeline),
-                "user_hives":      len(user_activity),
-            },
+        result["anomalies"] = self.parser.detect_anomalies(devices, bool(usb))
+        result["timeline"]  = self.build_timeline(result)
+        result["risk_score"], result["severity"], result["risk_factors"] = self.calculate_risk_score(devices, result["anomalies"])
+        result["notes"] = notes
+        result["meta"]  = {
+            "tool":          f"OUSBTrace {VERSION}",
+            "developer":     "khaled.s.haddad",
+            "website":       "owlsec.org",
+            "generated_utc": now_str(utc=True),
+            "hive_path":     hive_path,
+            "hive_sha256":   (hashes or {}).get("sha256", ""),
+            "hive_sha1":     (hashes or {}).get("sha1", ""),
+            "control_set":   cs,
+            "platform":      platform.platform(),
+            "python":        platform.python_version(),
         }
+        result["stats"] = {
+            "devices":         len(devices),
+            "mount_points":    len(mounted),
+            "usb_enum":        len(usb),
+            "anomalies":       len(result["anomalies"]),
+            "timeline_events": len(result["timeline"]),
+            "user_hives":      len(result["user_activity"]),
+        }
+        return result
+
+    @staticmethod
+    def _other(path: str, notes: List[str], read: Any) -> Any:
+        try:
+            hive = Hive(path)
+        except HiveError as e:
+            notes.append(str(e))
+            return None
+        if hive.dirty:
+            notes.append(f"{path}: not closed cleanly, the newest changes are only in its .LOG files")
+        return read(hive, path)
+
+def _clean(text: Optional[str]) -> Optional[str]:
+    """'@disk.inf,%disk_devdesc%;Disk drive' is shown as 'Disk drive'."""
+    return text.rsplit(";", 1)[-1] if text and text.startswith("@") else text
+
+def _device_in(text: str) -> Optional[str]:
+    """Instance id in "…USBSTOR#Disk&Ven_…#SERIAL&0#{guid}"."""
+    m = re.search(r"USBSTOR#[^#]+#([^#]+)#", text, re.I)
+    return m.group(1) if m else None

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .deps import os, sys
-from .config import _CFG, _LAST_RESULT
+from .config import LAST, _CFG
 from .help import show_help
 from .interactive import module_anomaly_scan, module_cs_compare, module_export, module_full_trace, module_last_report, module_quick_scan, module_settings, module_timeline
 from .print_helpers import _hr, banner
@@ -19,10 +19,11 @@ def main_menu():
         banner()
 
         cfg  = _CFG
-        devs = _LAST_RESULT.get("stats", {}).get("devices", 0) if _LAST_RESULT else 0
-        anom = len(_LAST_RESULT.get("anomalies", []))           if _LAST_RESULT else 0
-        risk = _LAST_RESULT.get("risk_score", 0)                if _LAST_RESULT else 0
-        sev  = _LAST_RESULT.get("severity", "—")                if _LAST_RESULT else "—"
+        last = LAST["result"] or {"stats": {}, "risk_score": 0, "severity": "—"}
+        devs = last["stats"].get("devices", 0)
+        anom = last["stats"].get("anomalies", 0)
+        risk = last["risk_score"]
+        sev  = last["severity"]
 
         dc = C.GREEN if devs > 0 else C.DIM
         ac = C.RED   if anom > 0 else C.DIM
@@ -39,13 +40,13 @@ def main_menu():
 
         items = [
             ("1", "Full Trace      ", "Complete SYSTEM hive — all artifacts",              C.GREEN),
-            ("2", "Quick Scan      ", "USBSTOR devices only — fast triage",                C.CYAN),
+            ("2", "Quick Scan      ", "List of the storage devices only",                C.CYAN),
             ("3", "Timeline        ", "Chronological USB event reconstruction",            C.YELLOW),
-            ("4", "Anomaly Scan    ", "Detect spoofing · entropy · timestamp tampering",   C.MAGENTA),
+            ("4", "Anomaly Scan    ", "Shared serials · placeholder IDs · odd times",   C.MAGENTA),
             ("5", "Control Set Cmp ", "Diff ControlSet001 vs ControlSet002",               C.ORANGE),
             ("6", "Last Report     ", "View previous analysis in this session",            C.BLUE),
             ("7", "Export          ", "Save results — JSON · CSV · TXT · HTML",            C.DIM + C.WHITE),
-            ("8", "Settings        ", "Hive paths · max devices · output dir",             C.DIM + C.WHITE),
+            ("8", "Settings        ", "Hive paths · output dir · formats",             C.DIM + C.WHITE),
         ]
         for num, name, desc, color_code in items:
             print("  " + clr(f"[{num}]", color_code) + "  " +
@@ -61,10 +62,7 @@ def main_menu():
         print()
         print(_hr())
 
-        try:
-            choice = input(clr("\n  [»] Select option: ", C.YELLOW)).strip().upper()
-        except EOFError:
-            choice = "0"
+        choice = input(clr("\n  [»] Select option: ", C.YELLOW)).strip().upper()
 
         if   choice == "0":
             print(clr("\n  [✔]  Session terminated  ·  owlsec.org  🦉\n", C.GREEN))

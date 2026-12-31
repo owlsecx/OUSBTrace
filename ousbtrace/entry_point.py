@@ -1,112 +1,119 @@
-
-
 from __future__ import annotations
 
-from .deps import Path, json, sys, threading
+from .deps import Dict, List, argparse, contextlib, datetime, json, os, struct, sys, tempfile
+from .config import VERSION, _CFG
 from .engine import USBForensicEngine
-from .parser import USBArtifactParser
-from .registry_handler import TimeoutRegistry
-from .ui import C, clr
-from .utils import _severity, err, ok
-from .vid_database import KNOWN_BAD_VID, get_manufacturer
-from .deps import signal, sys
+from .export import save_report, write_as
 from .help import show_help
-from .logging import _log
+from .interactive import show_result, trace
+from .interrupt import single_interrupt
 from .menu import main_menu
+from .parser import USBArtifactParser
 from .print_helpers import banner
-
-# ══════════════════════════════════════════════════════════════════════════════
+from .regf import Hive, HiveError
+from .ui import C, clr
+from .utils import err, ok
+from .vid_database import get_manufacturer
 #  ENTRY POINT
-# ══════════════════════════════════════════════════════════════════════════════
-
 
 def run_self_test() -> int:
-    """Offline USB registry-forensics self-test. No hive / no root.
-    Distinct from ORisk (live USB Threat Guardian)."""
-    import tempfile, shutil as _sh
-    sandbox = Path(tempfile.mkdtemp(prefix="ousbtrace_selftest_", dir="/tmp"))
-    passed = failed = 0
-    def check(name, cond):
-        nonlocal passed, failed
-        mark = clr("[ OK ]", C.GREEN) if cond else clr("[FAIL]", C.RED)
-        print(f"  {mark} {name}")
-        if cond: passed += 1
-        else:    failed += 1
-    print(clr("  OUSBTrace Self-Test  (offline / sandboxed)", C.CYAN + C.BOLD))
-    print(clr("  Scope: Windows hive USB history — NOT live USB threat guarding (ORisk)", C.DIM))
-    try:
-        check("severity thresholds", _severity(80) == "CRITICAL" and _severity(10) == "INFO")
-        check("VID DB resolves Kingston", get_manufacturer("0951") == "Kingston Technology")
-        check("KNOWN_BAD_VID flags 0000", "0000" in KNOWN_BAD_VID)
+    """Tries the parts of the analysis on small samples with a known answer."""
+    results: List[bool] = []
 
-        vid, pid = USBArtifactParser.decode_vid_pid(r"USB\VID_0781&PID_5567\SERIAL123")
-        check("decode_vid_pid SanDisk", vid == "0781" and pid == "5567")
-        check("suspicious serial short hex", USBArtifactParser.is_suspicious_serial("AB") is True)
-        check("normal serial accepted", USBArtifactParser.is_suspicious_serial("KingstonSerial99") is False)
+    def check(name: str, good: bool) -> None:
+        results.append(bool(good))
+        print(f"  {clr('[ OK ]', C.GREEN) if good else clr('[FAIL]', C.RED)} {name}")
 
-        devices = [
-            {"instance_id": r"Disk&Ven_SanDisk&Prod_Cruzer\SERIALAAA",
-             "vid": "0781", "pid": "5567", "friendly_name": "SanDisk",
-             "last_modified": "2026-09-01T12:00:00+00:00",
-             "first_install": "2026-01-01T12:00:00+00:00", "manufacturer": "SanDisk"},
-            {"instance_id": r"Disk&Ven_Evil&Prod_Clone\SERIALAAA",
-             "vid": "0000", "pid": "FFFF", "friendly_name": "Clone",
-             "last_modified": "2026-08-01T12:00:00+00:00",
-             "first_install": "2026-08-02T12:00:00+00:00", "manufacturer": "Unknown"},
-            {"instance_id": r"Disk&Ven_Evil2&Prod_Clone\SERIALAAA",
-             "vid": "1234", "pid": "1234", "friendly_name": "Clone2",
-             "last_modified": "2026-07-01T12:00:00+00:00",
-             "first_install": "2026-07-02T12:00:00+00:00", "manufacturer": "Unknown"},
-        ]
-        anomalies = USBArtifactParser.detect_anomalies(devices)
-        types = {a["type"] for a in anomalies}
-        check("detects SUSPICIOUS_VID_PID", "SUSPICIOUS_VID_PID" in types)
-        check("detects DUPLICATE_SERIAL", "DUPLICATE_SERIAL" in types)
-        check("detects TIMESTAMP_ANOMALY", "TIMESTAMP_ANOMALY" in types)
+    p = USBArtifactParser
+    print(clr("  OUSBTrace Self-Test  (samples with a known answer)", C.CYAN + C.BOLD))
+    check("VID and PID are read", p.decode_vid_pid("VID_0781&PID_5567") == ("0781", "5567") and get_manufacturer("0951") == "Kingston Technology")
+    check("a serial from the device is told from one Windows made up", p.split_instance("4C5300&0") == ("4C5300", True) and p.split_instance("7&2f3a&0&1") == ("7&2f3a&0", False))
 
-        eng = USBForensicEngine(TimeoutRegistry(timeout=5), threading.Event())
-        score, sev, factors = eng.calculate_risk_score(devices, [], devices, anomalies)
-        check(f"risk score computed ({score}/{sev})", isinstance(score, float) and score > 0)
-        check("risk factors non-empty", len(factors) > 0)
+    def device(model: str, serial: str, **more: object) -> Dict:
+        return {"class": model, "instance_id": f"{serial}&0", "serial": serial, "has_serial": True, "vid": "0781", "pid": "5567", **more}
 
-        out = sandbox / "selftest.json"
-        out.write_text(json.dumps({"score": score, "sev": sev, "anomalies": len(anomalies)}), encoding="utf-8")
-        check("sandbox artifact written", out.is_file())
-    except Exception as e:
-        err(f"Self-test crashed: {e}")
-        failed += 1
-    finally:
-        try: _sh.rmtree(sandbox, ignore_errors=True)
-        except Exception: pass
-    if failed == 0:
-        ok(f"ALL {passed} CHECKS PASSED — USB hive forensics healthy.")
+    normal = [device("Disk&Ven_A", "4C530001"), device("Disk&Ven_B", "AA00112233"), {**device("Disk&Ven_C", "7&1&0"), "has_serial": False}, {**device("Disk&Ven_D", "7&2&0"), "has_serial": False}]
+    check("ordinary devices have no anomaly and no risk", not p.detect_anomalies(normal, True) and USBForensicEngine.calculate_risk_score(normal, [])[0] == 0)
+    odd = [device("Disk&Ven_A", "S1234567"), device("Disk&Ven_B", "S1234567"), device("Disk&Ven_C", "X7654321", vid="0000"), device("Disk&Ven_D", "Y7654321", vid=None),
+           device("Disk&Ven_E", "Z7654321", first_install="2026-05-02T00:00:00+00:00", last_arrival="2026-05-01T00:00:00+00:00")]
+    kinds = {a["type"] for a in p.detect_anomalies(odd, True)}
+    check("odd ones are found", kinds == {"DUPLICATE_SERIAL", "SUSPICIOUS_VID_PID", "NO_USB_ENTRY", "TIMESTAMP_ANOMALY"})
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "hive")
+        name = b"ROOT"                          # a hive with nothing but its root key
+        key  = b"nk" + struct.pack("<HQ15IHH", 0x20, 133_500_000_000_000_000, 0, 0, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0, 0, 0, 0, len(name), 0) + name
+        cell = struct.pack("<i", -(-(-(4 + len(key)) // 8) * 8)) + key
+        with open(path, "wb") as fh:
+            fh.write(b"regf" + struct.pack("<II", 1, 1) + bytes(24) + struct.pack("<I", 32) + bytes(4096 - 40) + b"hbin" + bytes(28) + cell.ljust(4064, b"\0"))
+        root = Hive(path).root
+        check("a registry hive is read", root is not None and root.name == "ROOT" and root.wrote is not None and root.wrote.year == datetime(2024, 1, 1).year)
+        with open(path, "wb") as fh:
+            fh.write(b"no hive")
+        try:
+            Hive(path)
+            check("another file is refused", False)
+        except HiveError:
+            check("another file is refused", True)
+    if all(results):
+        ok(f"all {len(results)} checks passed")
         return 0
-    err(f"{failed} FAILED, {passed} passed.")
+    err(f"{results.count(False)} of {len(results)} checks failed")
     return 1
 
+def _arguments() -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="OUSBTrace", add_help=False)
+    p.add_argument("system", nargs="?")
+    p.add_argument("--ntuser", action="append", default=[], metavar="FILE")
+    p.add_argument("--software", default="", metavar="FILE")
+    p.add_argument("--setupapi", default="", metavar="FILE")
+    p.add_argument("-o", "--output", metavar="DIR")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--html", metavar="FILE")
+    p.add_argument("-T", "--self-test", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    p.add_argument("--version", action="version", version=f"OUSBTrace {VERSION}")
+    args = p.parse_args()
+    if not args.system and (args.ntuser or args.software or args.setupapi or args.output or args.json or args.html):
+        p.error("the path of a SYSTEM hive is needed")
+    return args
 
-def _sigint_handler(sig, frame):
-    print(clr("\n\n  [!]  Interrupted — owlsec.org  🦉\n", C.ORANGE))
-    sys.exit(0)
+def _run(args: argparse.Namespace) -> int:
+    _CFG.system_hive, _CFG.software_hive, _CFG.setupapi_log = args.system, args.software, args.setupapi
+    # with --json standard output holds nothing but the result
+    with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout):
+        result = trace(_CFG, args.ntuser)
+        if result is None:
+            return 1
+        good = True
+        if args.output:
+            _CFG.output_dir = args.output
+            good = len(save_report(result, _CFG, args.system)) == 4
+        if args.html:
+            good = write_as("html", args.html, result, args.system) and good
+        if not args.json:
+            show_result(result)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False, default=str).encode("utf-8", "replace").decode("utf-8"))
+    return 0 if good else 1
 
-
-
-def main_guard():
-    signal.signal(signal.SIGINT, _sigint_handler)
-    if sys.version_info < (3, 8):
-        print("OUSBTrace requires Python 3.8 or newer.")
-        sys.exit(1)
+def main_guard() -> None:
+    args = _arguments()
+    single_interrupt()
     try:
-        if len(sys.argv) > 1 and sys.argv[1] in ("--self-test", "-T"):
-            banner(); sys.exit(run_self_test())
-        if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
-            banner(); show_help(); sys.exit(0)
+        if args.self_test:
+            banner()
+            sys.exit(run_self_test())
+        if args.help:
+            banner()
+            show_help()
+            return
+        if args.system:
+            sys.exit(_run(args))
         main_menu()
-    except KeyboardInterrupt:
+    except EOFError:
         print(clr("\n\n  [✔]  Terminated  ·  owlsec.org  🦉\n", C.YELLOW))
-    except SystemExit:
-        pass
-    except Exception as e:
-        print(clr(f"\n  [✘]  Fatal: {e}", C.RED))
-        _log.exception("Fatal")
-        sys.exit(1)
+    except KeyboardInterrupt:
+        print(clr("\n\n  [!]  Interrupted — owlsec.org  🦉\n", C.ORANGE), file=sys.stderr)
+        sys.exit(130)
+    except BrokenPipeError:                     # "OUSBTrace SYSTEM | head"
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

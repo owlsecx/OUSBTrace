@@ -40,20 +40,12 @@ def _select_output_dir(current: str = "") -> str:
     print(clr(f"    [C]", C.YELLOW) + " " + clr("Custom — enter path manually", C.WHITE))
     print()
 
-    try:
-        raw = input(clr("  [»] Choice (number or C): ", C.YELLOW)).strip()
-    except EOFError:
-        print()
-        raw = ""
+    raw = input(clr("  [»] Choice (number or C): ", C.YELLOW)).strip()
 
     if raw.upper() == "C":
-        try:
-            custom = input(clr("  [»] Enter full path: ", C.YELLOW)).strip()
-        except EOFError:
-            print()
-            custom = ""
+        custom = input(clr("  [»] Enter full path: ", C.YELLOW)).strip()
         if custom:
-            return custom
+            return os.path.expanduser(custom)
         return unique[0]
 
     try:
@@ -89,15 +81,11 @@ def _select_formats(cfg: OUSBTraceConfig) -> None:
         print()
         print(clr("    [A]", C.GREEN)  + " Enable all")
         print(clr("    [N]", C.RED)    + " Disable all")
-        print(clr("    [D]", C.YELLOW) + " Done — confirm selection")
+        print(clr("    [D]", C.YELLOW) + " Done — confirm selection (or Enter)")
         print()
-        try:
-            raw = input(clr("  [»] Toggle (1-4 / A / N / D): ", C.YELLOW)).strip().upper()
-        except EOFError:
-            print()
-            break
+        raw = input(clr("  [»] Toggle (1-4 / A / N / D): ", C.YELLOW)).strip().upper()
 
-        if   raw == "D": break
+        if   raw in ("D", ""): break
         elif raw == "A": cfg.save_json = cfg.save_csv = cfg.save_txt = cfg.save_html = True
         elif raw == "N": cfg.save_json = cfg.save_csv = cfg.save_txt = cfg.save_html = False
         elif raw == "1": cfg.save_json = not cfg.save_json

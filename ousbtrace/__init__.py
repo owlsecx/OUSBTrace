@@ -17,10 +17,10 @@
 # ║                  Hash verification · Signature matching · Multi-hive       ║
 # ║   Developer   :  khaled.s.haddad                                           ║
 # ║   Website     :  owlsec.org                                                ║
-# ║   Version     :  v1.0                                                      ║
+# ║   Version     :  2.0.0                                                     ║
 # ║   Year        :  2026                                                      ║
 # ║                                                                             ║
-# ║   Requires    :  pip install python-registry colorama                      ║
+# ║   Requires    :  Python standard library only                              ║
 # ║                                                                             ║
 # ║   ⚠  AUTHORISED FORENSIC USE ONLY — CHAIN OF CUSTODY PRESERVED            ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝

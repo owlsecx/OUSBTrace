@@ -19,48 +19,31 @@
 # ║                  Hash verification · Signature matching · Multi-hive       ║
 # ║   Developer   :  khaled.s.haddad                                           ║
 # ║   Website     :  owlsec.org                                                ║
-# ║   Version     :  v1.0                                                      ║
+# ║   Version     :  2.0.0                                                     ║
 # ║   Year        :  2026                                                      ║
 # ║                                                                             ║
-# ║   Requires    :  pip install python-registry colorama                      ║
+# ║   Requires    :  Python standard library only                              ║
 # ║                                                                             ║
 # ║   ⚠  AUTHORISED FORENSIC USE ONLY — CHAIN OF CUSTODY PRESERVED            ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import csv
 import hashlib
-import html as html_mod
 import json
-import logging
 import math
 import os
 import platform
 import re
 import shutil
-import signal
+import struct
 import sys
+import tempfile
 import threading
-import time
-import weakref
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
-
-# ── OPTIONAL: colorama for Windows ANSI support ──────────────────────────────
-try:
-    import colorama
-    colorama.init(autoreset=False)
-    _COLORAMA = True
-except ImportError:
-    _COLORAMA = False
-REGISTRY_OK = False
-try:
-    from Registry import Registry
-    from Registry.Registry import RegistryKeyNotFoundException
-    REGISTRY_OK = True
-except ImportError:
-    Registry = None  # type: ignore
-    RegistryKeyNotFoundException = Exception  # type: ignore

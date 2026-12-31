@@ -25,7 +25,7 @@ def show_help():
 
     print()
     print(clr("╔" + "═" * (W2 - 2) + "╗", C.CYAN))
-    title_str = "  OUSBTrace v1.0  ─  Help & Usage Reference  "
+    title_str = "  OUSBTrace 2.0.0  ─  Help & Usage Reference  "
     print(_box_line(clr(title_str.center(inner), C.BOLD + C.WHITE), "center"))
     print(clr("╠" + "═" * (W2 - 2) + "╣", C.CYAN))
 
@@ -39,29 +39,31 @@ def show_help():
             ("[1] Full Trace",      "Comprehensive SYSTEM hive — all artifacts",           C.GREEN),
             ("[2] Quick Scan",      "USBSTOR devices only — fast triage mode",             C.CYAN),
             ("[3] Timeline",        "Chronological USB event reconstruction",              C.YELLOW),
-            ("[4] Anomaly Scan",    "Detect spoofing, entropy, timestamp tampering",       C.MAGENTA),
+            ("[4] Anomaly Scan",    "Shared serials, placeholder IDs, odd times",       C.MAGENTA),
             ("[5] Control Set Cmp", "Diff ControlSet001 vs ControlSet002",                 C.ORANGE),
             ("[6] Last Report",     "View previous analysis in-session",                   C.BLUE),
             ("[7] Export",          "Save results to chosen formats & directory",          C.WHITE),
-            ("[8] Settings",        "Configure hive paths, output dir, limits",            C.DIM + C.WHITE),
+            ("[8] Settings",        "Configure hive paths, output dir, formats",            C.DIM + C.WHITE),
             ("[H] Help",            "This screen — full reference",                        C.YELLOW),
             ("[0] Exit",            "Quit — session data cleared",                         C.RED),
         ]),
         ("REGISTRY ARTIFACTS PARSED", [
-            ("SYSTEM\\Enum\\USBSTOR",     "Device class, instance IDs, timestamps, names",   C.YELLOW),
-            ("SYSTEM\\Enum\\USB",         "VID/PID pairs, compatible IDs, hardware IDs",     C.YELLOW),
-            ("SYSTEM\\MountedDevices",    "Drive letters, volume GUIDs, device signatures",  C.CYAN),
-            ("SOFTWARE\\DeviceInstaller", "Driver installation history",                     C.CYAN),
-            ("NTUSER.DAT MountPoints2",   "Per-user volume history, MRU data",               C.MAGENTA),
-            ("SetupAPI.log",              "First-connect timestamps (offline parse)",         C.DIM),
+            ("SYSTEM\\Enum\\USBSTOR",     "Models, serials, first/last connection, names",   C.YELLOW),
+            ("SYSTEM\\Enum\\USB",         "VID/PID, serials, times; linked with USBSTOR",     C.YELLOW),
+            ("SYSTEM\\MountedDevices",    "Drive letters, volume GUIDs, their devices",  C.CYAN),
+            ("SOFTWARE\\…Portable Devices", "Names of the volumes",                          C.CYAN),
+            ("NTUSER.DAT MountPoints2",   "Which user opened which volume",               C.MAGENTA),
+            ("setupapi.dev.log",            "First connections, in local time",         C.DIM),
         ]),
         ("ANOMALY DETECTION ENGINE", [
-            ("Duplicate Serial",    "Multiple devices sharing same serial — cloning",        C.RED),
-            ("High Entropy Serial", "Shannon entropy >5.0 — randomised/fake IDs",           C.YELLOW),
-            ("Suspicious VID/PID",  "VID/PID = 0000/FFFF/1234 — placeholder IDs",          C.ORANGE),
-            ("Timestamp Anomaly",   "last_seen before first_install — timestomping",         C.RED),
-            ("Popular VID/PID",     ">50 devices same VID:PID — mass clone detection",      C.DIM),
-            ("Suspicious Pattern",  "Serial matches known generic/fake patterns",            C.YELLOW),
+            ("Duplicate Serial",    "Different models with the same serial number",         C.RED),
+            ("Suspicious VID/PID",  "VID/PID = 0000/FFFF/1234 — placeholder IDs",           C.ORANGE),
+            ("Timestamp Anomaly",   "Last connected before it was installed",               C.RED),
+            ("No USB Entry",        "Storage device without its entry under Enum\\USB",     C.ORANGE),
+            ("Generic Serial",      "Serial that cheap devices share",                      C.DIM),
+            ("High Entropy Serial", "Unusually random serial number",                       C.DIM),
+            ("Popular VID/PID",     ">50 devices with the same VID:PID",                    C.DIM),
+            ("",                    "Only anomalies count for the risk, not the number of devices.", None),
         ]),
         ("RISK SCORING ENGINE", [
             ("CRITICAL  >= 75", "Immediate investigation required",    C.RED + C.BOLD),
@@ -86,7 +88,17 @@ def show_help():
             ("SHA-256 + SHA-1",    "Hive hashes computed on open — in all reports", C.YELLOW),
             ("Analysis Timestamp", "UTC time recorded in every export",              C.DIM),
             ("Platform / Version", "OS and tool version embedded in reports",        C.DIM),
-            ("Evidence Integrity", "Read-only hive access — no writes ever",         C.GREEN),
+            ("Evidence Integrity", "Hives are only read, nothing is written beside them",         C.GREEN),
+        ]),
+        ("COMMAND LINE", [
+            ("OUSBTrace SYSTEM",     "Analyse and show; more with the options:",            C.GREEN),
+            ("--ntuser FILE",        "NTUSER.DAT of a user, may be repeated",               C.CYAN),
+            ("--software FILE",      "SOFTWARE hive",                                       C.CYAN),
+            ("--setupapi FILE",      "setupapi.dev.log",                                    C.CYAN),
+            ("-o, --output DIR",     "Save JSON, CSV, TXT and HTML there",                  C.CYAN),
+            ("--json / --html FILE", "JSON to the screen / one page to FILE",               C.CYAN),
+            ("--help --version",     "This screen / the version;  --self-test tries samples", C.CYAN),
+            ("Exit code",            "0 done, 1 not readable or not saved, 2 wrong option", C.DIM),
         ]),
         ("KEYBOARD SHORTCUTS", [
             ("Ctrl+C", "Interrupt current operation safely", C.ORANGE),

@@ -1,23 +1,21 @@
 
 
 from __future__ import annotations
-from .deps import Any, List, datetime, hashlib, os, sys, threading, time, timezone
+from .deps import Any, List, datetime, hashlib, sys, timezone
 from .print_helpers import _hr
-from .ui import C, RISK_COLOR, clr
+from .ui import C, RISK_COLOR, clr, plain
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  GENERAL UTILITIES
 # ══════════════════════════════════════════════════════════════════════════════
 
 def clear_screen():
-    os.system("cls" if os.name == "nt" else "clear")
+    if sys.stdout.isatty():
+        print("\033[H\033[2J\033[3J", end="", flush=True)
 
 
 def pause(msg: str = "\n  [↩] Press Enter to continue..."):
-    try:
-        input(clr(msg, C.YELLOW))
-    except EOFError:
-        print()
+    input(clr(msg, C.YELLOW))
 
 
 def print_header(title: str):
@@ -36,7 +34,7 @@ def row(key: str, val: Any, width: int = 28, val_color: str = C.WHITE):
     pad = width - len(str(key))
     print("  " + clr("│", C.YELLOW) + "  " +
           clr(str(key) + ":" + " " * max(pad, 1), C.CYAN) +
-          clr(str(val), val_color))
+          clr(plain(val), val_color))
 
 
 def ok(msg: str):
@@ -44,7 +42,7 @@ def ok(msg: str):
 
 
 def err(msg: str):
-    print("  " + clr("[✘]", C.RED + C.BOLD) + "  " + clr(msg, C.RED))
+    print("  " + clr("[✘]", C.RED + C.BOLD) + "  " + clr(msg, C.RED), file=sys.stderr)
 
 
 def warn(msg: str):
@@ -53,18 +51,6 @@ def warn(msg: str):
 
 def nfo(msg: str):
     print("  " + clr("[*]", C.CYAN) + "  " + clr(msg, C.DIM + C.WHITE))
-
-
-def spinner(msg: str, stop_evt: threading.Event):
-    chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-    i = 0
-    while not stop_evt.is_set():
-        sys.stdout.write(f"\r  {clr(chars[i % len(chars)], C.CYAN)}  {clr(msg, C.DIM)}   ")
-        sys.stdout.flush()
-        time.sleep(0.08)
-        i += 1
-    sys.stdout.write("\r" + " " * (len(msg) + 10) + "\r")
-    sys.stdout.flush()
 
 
 def now_str(utc: bool = False) -> str:
@@ -81,11 +67,7 @@ def _prompt(label: str, default: str = "") -> str:
     hint = f" [{default}]" if default else ""
     sys.stdout.write(clr("  [»] ", C.YELLOW) + clr(f"{label}{hint}: ", C.WHITE))
     sys.stdout.flush()
-    try:
-        val = input().strip()
-    except EOFError:
-        print()
-        val = ""
+    val = input().strip()
     return val if val else default
 
 
@@ -99,11 +81,7 @@ def _prompt_int(label: str, default: int, lo: int = 1, hi: int = 999999) -> int:
 
 def _prompt_bool(label: str, default: bool = False) -> bool:
     d   = "Y/n" if default else "y/N"
-    try:
-        raw = input(clr("  [»] ", C.YELLOW) + clr(f"{label} [{d}]: ", C.WHITE)).strip().lower()
-    except EOFError:
-        print()
-        raw = ""
+    raw = input(clr("  [»] ", C.YELLOW) + clr(f"{label} [{d}]: ", C.WHITE)).strip().lower()
     if not raw:
         return default
     return raw in ("y", "yes", "1", "true")
@@ -114,11 +92,7 @@ def _prompt_choice(label: str, options: List[str]) -> str:
     print(clr(f"  {label}", C.YELLOW + C.BOLD))
     for i, opt in enumerate(options, 1):
         print(clr(f"    [{i}]", C.CYAN) + " " + clr(opt, C.WHITE))
-    try:
-        raw = input(clr("  [»] Choice: ", C.YELLOW)).strip()
-    except EOFError:
-        print()
-        raw = ""
+    raw = input(clr("  [»] Choice: ", C.YELLOW)).strip()
     try:
         idx = int(raw) - 1
         if 0 <= idx < len(options):
@@ -128,33 +102,17 @@ def _prompt_choice(label: str, options: List[str]) -> str:
     return options[0]
 
 
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    try:
-        with open(path, "rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-        return h.hexdigest()
-    except Exception:
-        return "error"
+def _digest(path: str, h: Any) -> str:
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
+def sha256_file(path: str) -> str:
+    return _digest(path, hashlib.sha256())
 
 def sha1_file(path: str) -> str:
-    h = hashlib.sha1()
-    try:
-        with open(path, "rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-        return h.hexdigest()
-    except Exception:
-        return "error"
-
+    return _digest(path, hashlib.sha1())
 
 def _risk_bar(score: float, width: int = 24) -> str:
     filled = int(score / 100 * width)
@@ -174,7 +132,7 @@ def _severity(score: float) -> str:
     return "INFO"
 
 
-def _bytes_human(n: int) -> str:
+def _bytes_human(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024:
             return f"{n:.1f} {unit}"

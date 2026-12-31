@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, _COLORAMA, os, re, shutil, sys
+from .deps import Any, Dict, os, re, shutil, sys
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  TERMINAL DETECTION & COLOR SYSTEM
@@ -12,8 +12,6 @@ def _supports_color() -> bool:
         return False
     if os.environ.get("FORCE_COLOR"):
         return True
-    if os.name == "nt":
-        return _COLORAMA
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 _COLOR_ENABLED = _supports_color()
@@ -47,6 +45,10 @@ def clr(text: Any, *codes: str) -> str:
         return str(text)
     return "".join(codes) + str(text) + C.RESET
 
+
+def plain(text: Any) -> str:
+    """Text out of a hive may hold characters that change the terminal."""
+    return "".join(ch if ch.isprintable() else "?" for ch in str(text))
 
 def strip_ansi(s: str) -> str:
     return re.sub(r'\033\[[0-9;]*m', '', s)
